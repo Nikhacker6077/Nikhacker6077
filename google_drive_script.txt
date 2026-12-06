@@ -1,0 +1,79 @@
+const SECRET_PIN = ""; // Optional: set same PIN here & in app
+
+function getOrCreateFolder(folderName) {
+  const name = (folderName || "Daily_PnL_Journal_Backups").trim();
+  const folders = DriveApp.getFoldersByName(name);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(name);
+}
+
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (SECRET_PIN && body.pin !== SECRET_PIN) {
+      return jsonOut({ ok: false, error: "Invalid PIN" });
+    }
+    const folder = getOrCreateFolder(body.folderName);
+    const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd_HH-mm");
+    const fileName = "Daily_PnL_Backup_" + stamp + ".json";
+    const content = JSON.stringify(body.data, null, 2);
+
+    const file = folder.createFile(fileName, content, MimeType.PLAIN_TEXT);
+    const existing = folder.getFilesByName("latest_backup.json");
+    while (existing.hasNext()) existing.next().setTrashed(true);
+    folder.createFile("latest_backup.json", content, MimeType.PLAIN_TEXT);
+
+    return jsonOut({ ok: true, fileName: fileName, folderName: folder.getName(), fileId: file.getId() });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err.message });
+  }
+}
+
+function doGet(e) {
+  try {
+    const p = e.parameter || {};
+    if (SECRET_PIN && p.pin !== SECRET_PIN) {
+      return jsonOut({ ok: false, error: "Invalid PIN" });
+    }
+    const folder = getOrCreateFolder(p.folderName);
+    const action = p.action || "restore_latest";
+
+    if (action === "list") {
+      const files = folder.getFiles();
+      const list = [];
+      while (files.hasNext()) {
+        const f = files.next();
+        if (f.getName().endsWith(".json")) {
+          list.push({
+            id: f.getId(),
+            name: f.getName(),
+            updated: Utilities.formatDate(f.getLastUpdated(), Session.getScriptTimeZone(), "dd MMM yyyy, hh:mm a")
+          });
+        }
+      }
+      list.sort((a, b) => b.name.localeCompare(a.name));
+      return jsonOut({ ok: true, folderName: folder.getName(), files: list });
+    }
+
+    let targetFile = null;
+    if (p.fileId) {
+      targetFile = DriveApp.getFileById(p.fileId);
+    } else {
+      const latest = folder.getFilesByName("latest_backup.json");
+      if (latest.hasNext()) targetFile = latest.next();
+    }
+
+    if (!targetFile) {
+      return jsonOut({ ok: false, error: "No backup found in folder: " + folder.getName() });
+    }
+    const data = JSON.parse(targetFile.getBlob().getDataAsString());
+    return jsonOut({ ok: true, fileName: targetFile.getName(), folderName: folder.getName(), data: data });
+  } catch (err) {
+    return jsonOut({ ok: false, error: err.message });
+  }
+}
